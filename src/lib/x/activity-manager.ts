@@ -63,6 +63,8 @@ class XActivityManager {
   private stream: AbortController | null = null;
   private lastByteAt = 0;
   private everConnected = false;
+  /** Not every X API plan may use backfill; cleared once X says ours can't. */
+  private canBackfill = true;
   private attempt = 0;
   private reconnectTimer?: NodeJS.Timeout;
   private warned = new Set<string>();
@@ -216,11 +218,17 @@ class XActivityManager {
     this.stream = controller;
     this.lastByteAt = Date.now();
     // After a drop, ask for the last few minutes again; event ids dedupe anything seen twice.
-    const url = `${API}/activity/stream${this.everConnected ? "?backfill_minutes=5" : ""}`;
+    const url = `${API}/activity/stream${this.everConnected && this.canBackfill ? "?backfill_minutes=5" : ""}`;
     void (async () => {
       const response = await fetch(url, { headers: { Authorization: `Bearer ${process.env.X_BEARER_TOKEN}` }, signal: controller.signal });
       if (!response.ok || !response.body) {
         const text = await response.text().catch(() => "");
+        if (response.status === 400 && this.canBackfill && text.includes("backfill_minutes")) {
+          console.warn("[x] backfill isn't available on this X plan; reconnecting without it");
+          this.canBackfill = false;
+          this.scheduleReconnect(controller, 1000);
+          return;
+        }
         // 409: no subscriptions yet; 429: too many connections or requests; 503: X is still
         // provisioning a subscription change ("try again in a minute").
         const delay = [409, 429, 503].includes(response.status) ? 60_000 : this.backoff();
